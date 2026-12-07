@@ -188,6 +188,14 @@ _LAZY_IMPORTS = {
         ".kernels.minimax_m3_index_score_prefill",
         "alloc_score",
     ),
+    "sparse_mla_fp8_prefill_flydsl": (
+        ".sparse_mla_fp8_mistral",
+        "sparse_mla_fp8_prefill_flydsl",
+    ),
+    "sparse_mla_fp8_prefill_flydsl_supported": (
+        ".sparse_mla_fp8_mistral",
+        "sparse_mla_fp8_prefill_flydsl_supported",
+    ),
 }
 
 __all__ = [
