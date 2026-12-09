@@ -89,7 +89,9 @@ def fp8_mqa_logits(
       TotalCuCount  CU count used by the SplitN model (256 on MI355X).
       BlockM        rows per wave, fixed at 4; accepted (0 or 4) for API compatibility.
       unroll2       ignored, kept for API compatibility.
-    Writes into `out` when given (and returns it), otherwise allocates [M, N] f32;
+    Writes into `out` when given (and returns it), otherwise allocates [M, N] f32. `out`
+    may have padded rows (unit column stride, row stride >= N), e.g. a view of an
+    [M, round_up(N, 4)] buffer for a top-k that needs 16-byte aligned rows;
     outside each row's window the kernel writes -inf when clean_logits, and leaves
     the buffer untouched otherwise.
     """

@@ -90,7 +90,8 @@ __launch_bounds__(NUM_WARPS* WAVE_SIZE) void kernel(const fp8* __restrict__ Q_pt
                                                     float* __restrict__ logits_ptr,
                                                     int M,
                                                     int N,
-                                                    int SplitN)
+                                                    int SplitN,
+                                                    int LDO)  // out row stride (elements), >= N
 {
 #if defined(__gfx950__)
     constexpr int BLOCK_M    = 4;
@@ -193,7 +194,7 @@ __launch_bounds__(NUM_WARPS* WAVE_SIZE) void kernel(const fp8* __restrict__ Q_pt
             for (int r = 0; r < BLOCK_M; ++r) {
                 const int m = m0 + r;
                 if (m >= M) break;
-                const int64_t row_base = (int64_t)m * N;
+                const int64_t row_base = (int64_t)m * LDO;
                 fill_range(logits_ptr + row_base, row_base, 0, min(lo, N));
                 fill_range(logits_ptr + row_base, row_base, tile_end, N);
             }
@@ -221,9 +222,9 @@ __launch_bounds__(NUM_WARPS* WAVE_SIZE) void kernel(const fp8* __restrict__ Q_pt
     #pragma unroll
     for (int r = 0; r < BLOCK_M; r += 2) {
         const int row = __builtin_amdgcn_readfirstlane(min(m0 + r, M - 1));
-        o_rsrc[r / 2] = __builtin_amdgcn_make_buffer_rsrc((void*)(logits_ptr + (int64_t)row * N), 0, 2 * N * 4, BUF_RSRC_WORD3);
+        o_rsrc[r / 2] = __builtin_amdgcn_make_buffer_rsrc((void*)(logits_ptr + (int64_t)row * LDO), 0, (LDO + N) * 4, BUF_RSRC_WORD3);
     }
-    const int o_voff = hset * N * 4 + jtok * 4;
+    const int o_voff = hset * LDO * 4 + jtok * 4;
 
     // ---- producer mapping: chunk c (16 B) of the tile: token c/8, 16-B piece c%8 ----
     // Each lane copies CPL chunks; the LDS destination XOR-swizzles the piece index by (token & 7).
@@ -580,12 +581,12 @@ void choose_grid(int M, int N, int total_cu, int& split, int& rev) {
 
 void dispatch_fp8_mqa_logits(const fp8* Q, const fp8* K, const float* scale, const float* w, const int* ks,
                              const int* ke, float* out, int M, int N, int split_n, int num_warps, bool clean,
-                             bool rev, hipStream_t stream) {
+                             bool rev, hipStream_t stream, int ldo) {
     const int row_blocks = CDIV_(M, 4 * num_warps);
     dim3 grid(row_blocks, split_n);
 #define L(NW, CL, RV)                    \
     mqa_v35wes::kernel<NW, 2, 4, CL, RV> \
-        <<<grid, NW * WAVE_SIZE, 0, stream>>>(Q, K, scale, w, ks, ke, out, M, N, split_n)
+        <<<grid, NW * WAVE_SIZE, 0, stream>>>(Q, K, scale, w, ks, ke, out, M, N, split_n, ldo)
 #define LC(NW) \
     if (clean) { if (rev) L(NW, true, true); else L(NW, true, false); } \
     else       { if (rev) L(NW, false, true); else L(NW, false, false); }
@@ -642,9 +643,10 @@ void fp8_mqa_logits(aiter_tensor_t& out,                // [M, N]       fp32
     // start uninitialised. Without clean_logits positions outside the window are left untouched
     // (only safe when the consumer is range aware, e.g. top_k_per_row_prefill which takes ks/ke). A
     // caller-provided buffer is used as-is.
-    AITER_CHECK(out.dtype() == AITER_DTYPE_fp32 && out.is_contiguous() && out.dim() == 2 &&
-                    out.size(0) == M && out.size(1) == N,
-                "out must be a contiguous f32 [M, N] tensor");
+    // Rows may be padded (row stride >= N, e.g. 16-byte aligned for a top-k that reads 4 floats at a time).
+    AITER_CHECK(out.dtype() == AITER_DTYPE_fp32 && out.dim() == 2 && out.size(0) == M && out.size(1) == N &&
+                    (N <= 1 || out.stride(1) == 1) && (M <= 1 || (out.stride(0) >= N && out.stride(0) <= INT_MAX / 8)),
+                "out must be an f32 [M, N] tensor with unit column stride and row stride >= N");
     // Rows per wave are fixed at 4 (32 per workgroup); BlockM is kept for drop-in compatibility only.
     AITER_CHECK(BlockM == 0 || BlockM == 4, "BlockM must be 0 (default) or 4, got ", BlockM);
 
@@ -689,7 +691,8 @@ void fp8_mqa_logits(aiter_tensor_t& out,                // [M, N]       fp32
                             num_warps_,
                             clean_logits,
                             rev > 0,
-                            stream);
+                            stream,
+                            static_cast<int>(M <= 1 ? N : out.stride(0)));
 }
 
 } // namespace aiter

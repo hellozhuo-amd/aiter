@@ -23,7 +23,7 @@
 
 namespace aiter {
 
-// Writes logits into `out` ([M, N] f32, contiguous). Positions outside a row's
+// Writes logits into `out` ([M, N] f32, unit column stride, row stride >= N: rows may be padded). Positions outside a row's
 // [ks, ke) window are written -inf when `clean_logits`, and left untouched otherwise.
 void fp8_mqa_logits(aiter_tensor_t& out,                // [M, N]       f32
                     const aiter_tensor_t& q_fp8,        // [M, 32, 128] fp8
